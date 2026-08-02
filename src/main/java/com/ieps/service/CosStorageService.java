@@ -37,6 +37,7 @@ import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Pattern;
 
 /**
  * 腾讯云 COS 对象存储服务
@@ -69,6 +70,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class CosStorageService {
 
     private static final Logger logger = LoggerFactory.getLogger(CosStorageService.class);
+
+    /** 临时文件扩展名白名单：仅允许 1-10 位字母数字，防止路径穿越 */
+    private static final Pattern SAFE_EXTENSION_PATTERN = Pattern.compile("[A-Za-z0-9]{1,10}");
 
     @Autowired
     private IepsCosProperties iepsCosProperties;
@@ -274,8 +278,9 @@ public class CosStorageService {
         if (lastDot < 0 || lastDot == originalFileName.length() - 1) {
             return ".tmp";
         }
-        String extension = originalFileName.substring(lastDot);
-        return extension.length() > 20 ? ".tmp" : extension;
+        String extension = originalFileName.substring(lastDot + 1);
+        // 白名单校验：文件名后缀可能含 / \ .. 等恶意字符，直接拼接会导致路径穿越或抛异常
+        return SAFE_EXTENSION_PATTERN.matcher(extension).matches() ? "." + extension : ".tmp";
     }
 
     private COSClient getCosClient() {
@@ -301,10 +306,19 @@ public class CosStorageService {
             int threadCount = Math.max(2, iepsCosProperties.getTransferThreadPoolSize());
             // 有界队列 + CallerRunsPolicy：队列满时由调用线程执行，天然反压，避免 OOM
             ExecutorService initializedTransferExecutor = new ThreadPoolExecutor(
-                    threadCount, threadCount,
+                    threadCount, threadCount + 1,
                     60L, TimeUnit.SECONDS,
                     new LinkedBlockingQueue<>(32),
-                    new CosTransferThreadFactory(),
+                    new ThreadFactory() {
+                        private final AtomicInteger threadCounter = new AtomicInteger(1);
+
+                        @Override
+                        public Thread newThread(Runnable runnable) {
+                            Thread thread = new Thread(runnable, "ieps-cos-transfer-" + threadCounter.getAndIncrement());
+                            thread.setDaemon(true);
+                            return thread;
+                        }
+                    },
                     new ThreadPoolExecutor.CallerRunsPolicy());
             TransferManager initializedTransferManager = new TransferManager(initializedCosClient, initializedTransferExecutor);
             TransferManagerConfiguration configuration = new TransferManagerConfiguration();
@@ -324,17 +338,5 @@ public class CosStorageService {
         ClientConfig clientConfig = new ClientConfig(new Region(iepsCosProperties.getRegion()));
         clientConfig.setHttpProtocol(HttpProtocol.https);
         return new COSClient(credentials, clientConfig);
-    }
-
-    private static class CosTransferThreadFactory implements ThreadFactory {
-
-        private final AtomicInteger threadCounter = new AtomicInteger(1);
-
-        @Override
-        public Thread newThread(Runnable runnable) {
-            Thread thread = new Thread(runnable, "ieps-cos-transfer-" + threadCounter.getAndIncrement());
-            thread.setDaemon(true);
-            return thread;
-        }
     }
 }
