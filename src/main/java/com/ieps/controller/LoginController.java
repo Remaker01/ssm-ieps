@@ -6,6 +6,7 @@ import com.ieps.pojo.RolePerm;
 import com.ieps.pojo.User;
 import com.ieps.pojo.UserInfo;
 import com.ieps.service.RolePermService;
+import com.ieps.service.LoginRateLimiter;
 import com.ieps.service.UserService;
 import com.ieps.util.JwtUtil;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -34,6 +35,9 @@ public class LoginController {
 
     @Autowired
     private JwtUtil jwtUtil;
+
+    @Autowired
+    private LoginRateLimiter loginRateLimiter;
     
     /**
      * 根路径默认进入公开首页
@@ -52,11 +56,19 @@ public class LoginController {
      */
     @RequestMapping(value = {"/login", "/login.do"}, method = RequestMethod.POST)
     @ResponseBody
-    public ServerResponse<?> login(String userNum, String userPwd) {
-   
+    public ServerResponse<?> login(String userNum, String userPwd, HttpServletRequest request) {
+
+        // 滑动窗口限流：按 IP + 账号维度，防止暴力破解
+        String clientIp = getClientIp(request);
+        if (!loginRateLimiter.isAllowed(clientIp, userNum)) {
+            return ServerResponse.createByErrorMessage("尝试过于频繁，请稍后再试！");
+        }
+
         ServerResponse<User> response = userService.login(userNum, userPwd);
         
         if (response.isSuccess()) {
+            // 登录成功，清除该维度的失败记录
+            loginRateLimiter.clear(clientIp, userNum);
             User loginUser = response.getData();
             String accessToken = jwtUtil.generateAccessToken(loginUser);
             String[] refreshResult = jwtUtil.generateRefreshToken(loginUser);
@@ -73,6 +85,17 @@ public class LoginController {
         }
         
         return response;
+    }
+
+    /**
+     * 获取客户端真实 IP（兼容 Nginx 反代场景）
+     */
+    private String getClientIp(HttpServletRequest request) {
+        String forwarded = request.getHeader("X-Forwarded-For");
+        if (forwarded != null && !forwarded.isBlank()) {
+            return forwarded.split(",")[0].trim();
+        }
+        return request.getRemoteAddr();
     }
     
     /**

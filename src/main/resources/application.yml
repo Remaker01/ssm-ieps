@@ -89,6 +89,11 @@ ieps:
     access-token-expiration: 600000
     refresh-token-expiration: 604800000
 
+  # 登录限流配置（滑动窗口）
+  login-rate-limit:
+    window-seconds: 60
+    max-attempts: 5
+
   storage:
     cos:
       secret-id: ${COS_SECRET_ID:${IEPS_COS_SECRET_ID:}}
